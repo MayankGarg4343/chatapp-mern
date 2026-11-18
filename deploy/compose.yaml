@@ -1,0 +1,52 @@
+services:
+  frontend:
+    image: ${REGISTRY}/chatapp-frontend:${IMAGE_TAG}
+    container_name: chatapp-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - chatapp-api
+    networks:
+      - chatapp-network
+    restart: unless-stopped
+
+  chatapp-api:
+    image: ${REGISTRY}/chatapp-api:${IMAGE_TAG}
+    container_name: chatapp-api
+    ports:
+      - "5000:5000"
+    environment:
+      - PORT=5000
+      - MONGODB_URI=mongodb://chatapp-db:27017/chatapp
+      - NODE_ENV=production
+    depends_on:
+      chatapp-db:
+        condition: service_healthy
+    networks:
+      - chatapp-network
+    restart: unless-stopped
+
+  chatapp-db:
+    image: mongo:7.0
+    container_name: chatapp-db
+    ports:
+      - "27017:27017"
+    volumes:
+      - chatapp-mongo-data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --eval 'db.runCommand(\"ping\").ok' --quiet || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - chatapp-network
+    restart: unless-stopped
+
+networks:
+  chatapp-network:
+    driver: bridge
+
+volumes:
+  chatapp-mongo-data:
+    driver: local
