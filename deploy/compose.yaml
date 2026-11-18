@@ -50,3 +50,4 @@ networks:
 volumes:
   chatapp-mongo-data:
     driver: local
+
