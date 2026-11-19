@@ -1,0 +1,153 @@
+// ==============================================================================
+// ChatApp MERN - Continuous Deployment (CD) Pipeline
+// ==============================================================================
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        timeout(time: 20, unit: 'MINUTES')
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        string(
+            name: 'IMAGE_TAG',
+            defaultValue: 'latest',
+            description: 'Docker image tag to deploy (e.g. 12-character git commit SHA received from CI)'
+        )
+        string(
+            name: 'REGISTRY',
+            defaultValue: 'dockercontainerpractice-gdfvepeggefmdwes.azurecr.io',
+            description: 'Azure Container Registry (ACR) endpoint'
+        )
+        string(
+            name: 'DEPLOY_HOST',
+            defaultValue: '20.2.91.198',
+            description: 'Target Azure VM IP address for deployment'
+        )
+    }
+
+    environment {
+        ACR_NAME              = "dockercontainerpractice"
+        AZURE_SUBSCRIPTION_ID = "06bd843a-1daf-42de-8098-16a83d65f23a"
+        RESOURCE_GROUP        = "docker-practice"
+    }
+
+    stages {
+        stage('Checkout Deployment Files') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Validate Deployment Config') {
+            steps {
+                script {
+                    if (!params.IMAGE_TAG || params.IMAGE_TAG.trim() == '') {
+                        error('Deployment halted: IMAGE_TAG parameter cannot be empty.')
+                    }
+
+                    echo "=========================================="
+                    echo "DEPLOYMENT TARGET: ${params.DEPLOY_HOST}"
+                    echo "DEPLOYING TAG:     ${params.IMAGE_TAG}"
+                    echo "ACR REGISTRY:      ${params.REGISTRY}"
+                    echo "=========================================="
+
+                    sh 'test -f deploy/compose.yaml || (echo "deploy/compose.yaml not found" && exit 1)'
+                }
+            }
+        }
+
+        stage('Transfer Deployment Files') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'chatapp-deploy-ssh',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER'
+                    )
+                ]) {
+                    sh '''
+                        set -e
+                        SSH_OPTIONS="-i $SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=yes"
+
+                        echo "Ensuring remote directory /opt/chatapp exists on $DEPLOY_HOST..."
+                        ssh $SSH_OPTIONS "$SSH_USER@$DEPLOY_HOST" "mkdir -p /opt/chatapp"
+
+                        echo "Copying deploy/compose.yaml to $DEPLOY_HOST:/opt/chatapp/compose.yaml..."
+                        scp $SSH_OPTIONS deploy/compose.yaml "$SSH_USER@$DEPLOY_HOST:/opt/chatapp/compose.yaml"
+
+                        echo "Deployment configuration transferred successfully."
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy to Azure VM') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'chatapp-deploy-ssh',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER'
+                    )
+                ]) {
+                    sh '''
+                        set -e
+                        SSH_CMD="ssh -i $SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=yes $SSH_USER@$DEPLOY_HOST"
+
+                        echo "Logging in to Azure ACR on target VM and starting services..."
+                        $SSH_CMD "az login --identity --allow-no-subscriptions && \
+                                  az account set --subscription $AZURE_SUBSCRIPTION_ID && \
+                                  az acr login --name $ACR_NAME --resource-group $RESOURCE_GROUP && \
+                                  cd /opt/chatapp && \
+                                  REGISTRY='$REGISTRY' IMAGE_TAG='$IMAGE_TAG' docker compose -f compose.yaml pull && \
+                                  REGISTRY='$REGISTRY' IMAGE_TAG='$IMAGE_TAG' docker compose -f compose.yaml up -d --remove-orphans && \
+                                  docker compose -f compose.yaml ps"
+                    '''
+                }
+            }
+        }
+
+        stage('Verify Deployment Health') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'chatapp-deploy-ssh',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER'
+                    )
+                ]) {
+                    sh '''
+                        set -e
+                        SSH_CMD="ssh -i $SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=yes $SSH_USER@$DEPLOY_HOST"
+
+                        echo "Testing Frontend HTTP availability (http://localhost/)..."
+                        $SSH_CMD "curl -fsS --retry 12 --retry-connrefused --retry-delay 5 http://localhost/ > /dev/null"
+
+                        echo "Testing Backend Database Health Endpoint (http://localhost/health/database)..."
+                        $SSH_CMD "curl -fsS --retry 12 --retry-connrefused --retry-delay 5 http://localhost/health/database"
+
+                        echo ""
+                        echo "Deployment health checks verified."
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo '=================================================='
+            echo "CD Pipeline Completed: Tag '${params.IMAGE_TAG}' is LIVE on http://${params.DEPLOY_HOST}"
+            echo '=================================================='
+        }
+
+        failure {
+            echo '=================================================='
+            echo "CD Pipeline Failed for Tag '${params.IMAGE_TAG}'. Check deployment logs."
+            echo '=================================================='
+        }
+    }
+}

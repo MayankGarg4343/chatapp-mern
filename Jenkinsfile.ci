@@ -1,0 +1,175 @@
+// ==============================================================================
+// ChatApp MERN - Continuous Integration (CI) Pipeline
+// ==============================================================================
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        timeout(time: 30, unit: 'MINUTES')
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        booleanParam(
+            name: 'TRIGGER_CD',
+            defaultValue: true,
+            description: 'Automatically trigger the Continuous Deployment (CD) pipeline after images are pushed to ACR'
+        )
+        string(
+            name: 'CD_JOB_NAME',
+            defaultValue: 'chatapp-cd-pipeline',
+            description: 'The name of the Jenkins CD downstream job to trigger'
+        )
+    }
+
+    environment {
+        REGISTRY              = "dockercontainerpractice-gdfvepeggefmdwes.azurecr.io"
+        ACR_NAME              = "dockercontainerpractice"
+        AZURE_SUBSCRIPTION_ID = "06bd843a-1daf-42de-8098-16a83d65f23a"
+        RESOURCE_GROUP        = "docker-practice"
+    }
+
+    stages {
+        stage('Checkout Source') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Set Image Tag') {
+            steps {
+                script {
+                    env.IMAGE_TAG = sh(
+                        script: 'git rev-parse --short=12 HEAD',
+                        returnStdout: true
+                    ).trim()
+
+                    env.API_IMAGE = "${env.REGISTRY}/chatapp-api:${env.IMAGE_TAG}"
+                    env.FRONTEND_IMAGE = "${env.REGISTRY}/chatapp-frontend:${env.IMAGE_TAG}"
+
+                    echo "=========================================="
+                    echo "Git Commit SHA:  ${env.IMAGE_TAG}"
+                    echo "API Image:       ${env.API_IMAGE}"
+                    echo "Frontend Image:  ${env.FRONTEND_IMAGE}"
+                    echo "=========================================="
+                }
+            }
+        }
+
+        stage('Validate Project Files') {
+            steps {
+                sh '''
+                    set -e
+                    test -f backend/Dockerfile
+                    test -f backend/server.js
+                    test -f frontend/Dockerfile
+                    test -f frontend/nginx.conf
+                    test -f deploy/compose.yaml
+                    echo "All required MERN source and Docker files found."
+                '''
+            }
+        }
+
+        stage('Build & Test Verification') {
+            steps {
+                sh '''
+                    set -e
+                    echo "Verifying backend Node.js code..."
+                    docker run --rm \
+                        -v "$WORKSPACE/backend:/app" \
+                        -w /app \
+                        node:22-alpine \
+                        sh -c "node --check server.js && node --check src/app.js && echo 'Backend syntax OK'"
+
+                    echo "Verifying frontend build compilation..."
+                    docker run --rm \
+                        -v "$WORKSPACE/frontend:/app" \
+                        -w /app \
+                        node:22-alpine \
+                        sh -c "npm ci && npm run build && echo 'Frontend build OK'"
+                '''
+            }
+        }
+
+        stage('Build Docker Images') {
+            steps {
+                sh '''
+                    set -e
+                    echo "Building backend container image..."
+                    docker build \
+                        -f backend/Dockerfile \
+                        -t "$API_IMAGE" backend/
+
+                    echo "Building frontend container image..."
+                    docker build \
+                        -f frontend/Dockerfile \
+                        -t "$FRONTEND_IMAGE" frontend/
+                '''
+            }
+        }
+
+        stage('Validate Frontend Nginx') {
+            steps {
+                sh '''
+                    docker run --rm \
+                        --add-host chatapp-api:127.0.0.1 \
+                        --entrypoint nginx \
+                        "$FRONTEND_IMAGE" -t
+                '''
+            }
+        }
+
+        stage('Login to Azure and Push Images') {
+            steps {
+                sh '''
+                    set -e
+                    az login --identity --allow-no-subscriptions
+                    az account set --subscription "$AZURE_SUBSCRIPTION_ID"
+                    az acr login --name "$ACR_NAME" --resource-group "$RESOURCE_GROUP"
+
+                    docker push "$API_IMAGE"
+                    docker push "$FRONTEND_IMAGE"
+
+                    echo "Both container images pushed to ACR successfully."
+                '''
+            }
+        }
+
+        stage('Trigger CD Pipeline') {
+            when {
+                expression { return params.TRIGGER_CD == true }
+            }
+            steps {
+                script {
+                    echo "=========================================================="
+                    echo "Triggering downstream CD pipeline: ${params.CD_JOB_NAME}"
+                    echo "Passing parameter IMAGE_TAG = ${env.IMAGE_TAG}"
+                    echo "=========================================================="
+
+                    build job: params.CD_JOB_NAME,
+                          parameters: [
+                              string(name: 'IMAGE_TAG', value: env.IMAGE_TAG),
+                              string(name: 'REGISTRY', value: env.REGISTRY)
+                          ],
+                          wait: true
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo '=================================================='
+            echo "CI Pipeline Completed for Tag: ${env.IMAGE_TAG}"
+            echo 'All tests passed and images published to Azure ACR.'
+            echo '=================================================='
+        }
+
+        failure {
+            echo '=================================================='
+            echo 'CI Pipeline Failed. Review build stage logs.'
+            echo '=================================================='
+        }
+    }
+}

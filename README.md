@@ -214,7 +214,7 @@ cd backend
 npm install
 npm run dev
 ```
-The backend will run at `http://localhost:8080`.
+The backend will run at `http://localhost:5000`.
 
 #### 3. Start Frontend App
 ```bash
@@ -222,5 +222,59 @@ cd frontend
 npm install
 npm run dev
 ```
-The frontend will run at `http://localhost:5173` with Vite's hot-reloading proxy forwarding `/api` and `/health` requests to `http://localhost:8080`.
+The frontend will run at `http://localhost:5173` with Vite's hot-reloading proxy forwarding `/api` and `/health` requests to `http://localhost:5000`.
+
+---
+
+## 🔁 Continuous Integration & Deployment (CI/CD)
+
+The application uses a **Decoupled Two-Pipeline Architecture** in Jenkins:
+
+```
+               [ Developer Push to GitHub ]
+                             │
+                             ▼
+         ╔══════════════════════════════════════════╗
+         ║          CI Pipeline (Jenkinsfile.ci)    ║
+         ║  1. Checkout & Extract 12-char SHA tag   ║
+         ║  2. Verify Node.js & Vite build          ║
+         ║  3. Build & Test Docker images           ║
+         ║  4. Push images to Azure ACR             ║
+         ║  5. Trigger Downstream CD Job            ║
+         ╚══════════════════════════════════════════╝
+                             │
+                     build job step with:
+                     IMAGE_TAG = <commit-sha>
+                     REGISTRY  = <acr-url>
+                             │
+                             ▼
+         ╔══════════════════════════════════════════╗
+         ║          CD Pipeline (Jenkinsfile.cd)    ║
+         ║  1. Receive IMAGE_TAG parameter          ║
+         ║  2. Transfer deploy/compose.yaml via SCP ║
+         ║  3. Pull exact IMAGE_TAG from Azure ACR  ║
+         ║  4. Zero-downtime container restart      ║
+         ║  5. Health verification (HTTP & DB)      ║
+         ╚══════════════════════════════════════════╝
+```
+
+### Pipeline Files:
+- **`Jenkinsfile.ci`**: Handles code checkout, validation, multi-stage Docker builds, Azure ACR push, and downstream triggering.
+- **`Jenkinsfile.cd`**: Parameterized deployment job. Can be triggered automatically by CI or manually in Jenkins with any specific `IMAGE_TAG` for instant rollbacks.
+- **`Jenkinsfile`**: All-in-one pipeline option for single-job Jenkins configurations.
+
+### How CI and CD Communicate:
+1. **Dynamic Parameter Passing (`build job`)**:
+   Upon successful ACR push, the CI pipeline executes:
+   ```groovy
+   build job: 'chatapp-cd-pipeline',
+         parameters: [
+             string(name: 'IMAGE_TAG', value: env.IMAGE_TAG),
+             string(name: 'REGISTRY', value: env.REGISTRY)
+         ],
+         wait: true
+   ```
+2. **Decoupled Benefits**:
+   - **Rollback Without Rebuild**: You can open `chatapp-cd-pipeline` in Jenkins, click **Build with Parameters**, input an older `IMAGE_TAG`, and deploy it immediately without rebuilding code.
+   - **PR Testing**: Run CI checks on Pull Requests with `TRIGGER_CD=false` to test code without deploying to production.
 
