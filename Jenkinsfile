@@ -53,6 +53,14 @@ pipeline {
                     grep -Eq "image:[[:space:]]*mongo:" deploy/compose.yaml \
                         || { echo "ERROR: no mongo image service found in deploy/compose.yaml"; exit 1; }
 
+                    # Safety checks: the database must have a password and must not be published to the internet
+                    grep -q "MONGO_INITDB_ROOT_PASSWORD" deploy/compose.yaml \
+                        || { echo "ERROR: deploy/compose.yaml has no MONGO_INITDB_ROOT_PASSWORD (database would run without auth)"; exit 1; }
+                    if grep -Eq '27017:27017' deploy/compose.yaml; then
+                        echo "ERROR: deploy/compose.yaml publishes port 27017; remove the ports section from the database service"
+                        exit 1
+                    fi
+
                     echo "All required MERN project and Docker files found."
                 '''
             }

@@ -14,6 +14,7 @@ services:
     image: ${REGISTRY}/chatapp-api:${IMAGE_TAG}
     container_name: chatapp-api
     ports:
+      # Localhost only (debugging from the VM). Public traffic goes through nginx on port 80.
       - "127.0.0.1:5000:5000"
     environment:
       - PORT=5000
@@ -29,6 +30,7 @@ services:
   chatapp-db:
     image: mongo:7.0
     container_name: chatapp-db
+    # No "ports:" section: MongoDB is only reachable from other containers on chatapp-network.
     environment:
       - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USER}
       - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD}
