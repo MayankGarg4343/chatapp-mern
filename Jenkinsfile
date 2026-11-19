@@ -48,6 +48,11 @@ pipeline {
                     test -f frontend/Dockerfile
                     test -f frontend/nginx.conf
                     test -f deploy/compose.yaml
+
+                    # The MongoDB container must be defined in the compose file
+                    grep -Eq "image:[[:space:]]*mongo:" deploy/compose.yaml \
+                        || { echo "ERROR: no mongo image service found in deploy/compose.yaml"; exit 1; }
+
                     echo "All required MERN project and Docker files found."
                 '''
             }
@@ -125,6 +130,11 @@ pipeline {
                         credentialsId: 'chatapp-deploy-ssh',
                         keyFileVariable: 'SSH_KEY',
                         usernameVariable: 'SSH_USER'
+                    ),
+                    usernamePassword(
+                        credentialsId: 'chatapp-mongo-creds',
+                        usernameVariable: 'MONGO_ROOT_USER',
+                        passwordVariable: 'MONGO_ROOT_PASSWORD'
                     )
                 ]) {
                     sh '''
@@ -134,7 +144,17 @@ pipeline {
                         ssh $SSH_OPTIONS "$SSH_USER@$DEPLOY_HOST" "mkdir -p /opt/chatapp"
                         scp $SSH_OPTIONS deploy/compose.yaml "$SSH_USER@$DEPLOY_HOST:/opt/chatapp/compose.yaml"
 
-                        echo "Deployment configuration transferred."
+                        # Build a temporary .env with the MongoDB credentials (never echoed to the log)
+                        umask 077
+                        ENV_FILE="$(mktemp)"
+                        trap 'rm -f "$ENV_FILE"' EXIT
+                        printf 'MONGO_ROOT_USER=%s\\nMONGO_ROOT_PASSWORD=%s\\n' \
+                            "$MONGO_ROOT_USER" "$MONGO_ROOT_PASSWORD" > "$ENV_FILE"
+
+                        scp $SSH_OPTIONS "$ENV_FILE" "$SSH_USER@$DEPLOY_HOST:/opt/chatapp/.env"
+                        ssh $SSH_OPTIONS "$SSH_USER@$DEPLOY_HOST" "chmod 600 /opt/chatapp/.env"
+
+                        echo "Deployment configuration and database credentials transferred."
                     '''
                 }
             }
@@ -153,6 +173,8 @@ pipeline {
                         set -e
                         SSH_CMD="ssh -i $SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=yes $SSH_USER@$DEPLOY_HOST"
 
+                        # "compose pull" fetches the app images from ACR and the mongo image from Docker Hub.
+                        # The mongo_data volume keeps database data across deployments (never use "down -v").
                         $SSH_CMD "az login --identity --allow-no-subscriptions && \
                                   az account set --subscription $AZURE_SUBSCRIPTION_ID && \
                                   az acr login --name $ACR_NAME --resource-group $RESOURCE_GROUP && \
@@ -178,6 +200,19 @@ pipeline {
                         set -e
                         SSH_CMD="ssh -i $SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=yes $SSH_USER@$DEPLOY_HOST"
 
+                        echo "Checking MongoDB container health..."
+                        for i in $(seq 1 12); do
+                            STATUS=$($SSH_CMD "docker inspect -f '{{.State.Health.Status}}' chatapp-db" 2>/dev/null || echo "missing")
+                            echo "MongoDB status: $STATUS (attempt $i/12)"
+                            [ "$STATUS" = "healthy" ] && break
+                            sleep 5
+                        done
+                        if [ "$STATUS" != "healthy" ]; then
+                            echo "MongoDB container is not healthy. Recent logs:"
+                            $SSH_CMD "docker logs chatapp-db --tail 50" || true
+                            exit 1
+                        fi
+
                         echo "Checking frontend availability..."
                         $SSH_CMD "curl -fsS --retry 12 --retry-connrefused --retry-delay 5 http://localhost/ > /dev/null"
 
@@ -194,16 +229,12 @@ pipeline {
 
     post {
         success {
-            echo '=================================================='
             echo 'ChatApp MERN CI/CD pipeline completed successfully!'
-            echo 'Images published to Azure ACR and deployment verified.'
-            echo '=================================================='
+            echo 'Images published to Azure ACR, MongoDB container running, deployment verified.'
         }
 
         failure {
-            echo '=================================================='
             echo 'ChatApp MERN CI/CD pipeline failed. Check stage logs.'
-            echo '=================================================='
         }
     }
 }

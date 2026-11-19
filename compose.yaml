@@ -1,8 +1,6 @@
 services:
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
+    image: ${REGISTRY}/chatapp-frontend:${IMAGE_TAG}
     container_name: chatapp-frontend
     ports:
       - "80:80"
@@ -13,16 +11,14 @@ services:
     restart: unless-stopped
 
   chatapp-api:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    image: ${REGISTRY}/chatapp-api:${IMAGE_TAG}
     container_name: chatapp-api
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     environment:
       - PORT=5000
-      - MONGODB_URI=mongodb://chatapp-db:27017/chatapp
       - NODE_ENV=production
+      - MONGODB_URI=mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@chatapp-db:27017/chatapp?authSource=admin
     depends_on:
       chatapp-db:
         condition: service_healthy
@@ -33,16 +29,18 @@ services:
   chatapp-db:
     image: mongo:7.0
     container_name: chatapp-db
-    ports:
-      - "27017:27017"
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USER}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD}
+      - MONGO_INITDB_DATABASE=chatapp
     volumes:
       - chatapp-mongo-data:/data/db
     healthcheck:
-      test: ["CMD-SHELL", "mongosh --eval 'db.runCommand(\"ping\").ok' --quiet || exit 1"]
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"db.adminCommand('ping').ok\" || exit 1"]
       interval: 5s
       timeout: 5s
       retries: 10
-      start_period: 5s
+      start_period: 10s
     networks:
       - chatapp-network
     restart: unless-stopped
