@@ -73,7 +73,7 @@ pipeline {
                     docker run --rm \
                         -v "$WORKSPACE/frontend:/app" \
                         -w /app \
-                        node:22-alpine \
+                        node:22-slim \
                         sh -c "npm ci && npm run build && echo 'Frontend build OK'"
                 '''
             }
@@ -229,12 +229,16 @@ pipeline {
 
     post {
         success {
+            echo '=================================================='
             echo 'ChatApp MERN CI/CD pipeline completed successfully!'
             echo 'Images published to Azure ACR, MongoDB container running, deployment verified.'
+            echo '=================================================='
         }
 
         failure {
+            echo '=================================================='
             echo 'ChatApp MERN CI/CD pipeline failed. Check stage logs.'
+            echo '=================================================='
         }
     }
 }
