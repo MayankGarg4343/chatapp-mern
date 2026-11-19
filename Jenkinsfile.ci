@@ -47,12 +47,9 @@ pipeline {
 
                     env.API_IMAGE = "${env.REGISTRY}/chatapp-api:${env.IMAGE_TAG}"
                     env.FRONTEND_IMAGE = "${env.REGISTRY}/chatapp-frontend:${env.IMAGE_TAG}"
-
-                    echo "=========================================="
                     echo "Git Commit SHA:  ${env.IMAGE_TAG}"
                     echo "API Image:       ${env.API_IMAGE}"
                     echo "Frontend Image:  ${env.FRONTEND_IMAGE}"
-                    echo "=========================================="
                 }
             }
         }
@@ -142,11 +139,8 @@ pipeline {
             }
             steps {
                 script {
-                    echo "=========================================================="
                     echo "Triggering downstream CD pipeline: ${params.CD_JOB_NAME}"
                     echo "Passing parameter IMAGE_TAG = ${env.IMAGE_TAG}"
-                    echo "=========================================================="
-
                     build job: params.CD_JOB_NAME,
                           parameters: [
                               string(name: 'IMAGE_TAG', value: env.IMAGE_TAG),
@@ -173,3 +167,4 @@ pipeline {
         }
     }
 }
+
